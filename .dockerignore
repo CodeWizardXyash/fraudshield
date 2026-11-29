@@ -1,6 +1,7 @@
 .git
 data
 models
+state
 reports
 __pycache__
 *.egg-info
