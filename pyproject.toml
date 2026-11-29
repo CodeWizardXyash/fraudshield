@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "requests"]
+lightgbm = ["lightgbm"]
 
 [project.scripts]
 fraudshield = "fraudshield.cli:main"
