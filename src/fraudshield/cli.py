@@ -1,4 +1,4 @@
-"""Command line interface: simulate, train, monitor, serve."""
+"""Command line interface: simulate, train, monitor, tune-threshold, serve."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from pathlib import Path
 import pandas as pd
 
 from fraudshield.config import load_config
+
+log = logging.getLogger("fraudshield.cli")
 
 
 def read_data(path: Path) -> pd.DataFrame:
@@ -40,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--models", default="models")
 
     p = commands.add_parser("tune-threshold",
-                            help="sweep thresholds to find the cost-optimal operating point")
+                            help="pick a cost-optimal threshold and report it on the test split")
     p.add_argument("--data", default="data/transactions.csv.gz")
     p.add_argument("--config", default="configs/default.yaml")
     p.add_argument("--models", default="models")
@@ -97,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         from fraudshield.features.store import build_features
         from fraudshield.models.registry import load_champion
         from fraudshield.models.threshold_tuner import ThresholdTuner
+        from fraudshield.models.train import data_fingerprint, split_slices
         from fraudshield.schema import validate_frame
 
         config = load_config(args.config)
@@ -105,21 +108,25 @@ def main(argv: list[str] | None = None) -> int:
         validate_frame(frame)
         features, _store = build_features(frame)
 
-        # Use the test split (last 20%) for threshold analysis
-        n = len(frame)
-        test_start = int(n * config.split.calibration_end)
-        x_test = features.iloc[test_start:]
-        y_test = frame["is_fraud"].iloc[test_start:].to_numpy()
-        amounts_test = frame["amount"].iloc[test_start:].to_numpy()
-        probability = bundle["model"].predict_proba(x_test)[:, 1]
+        if data_fingerprint(frame) != metadata["data_sha256"]:
+            log.warning("data differs from the champion's training data")
+        parts = split_slices(len(frame), config)
+        y = frame["is_fraud"].to_numpy()
+        amounts = frame["amount"].to_numpy()
+        probability = bundle["model"].predict_proba(features)[:, 1]
 
         review_cost = args.review_cost if args.review_cost is not None else config.cost.review_cost
         tuner = ThresholdTuner(
             review_cost=review_cost,
             missed_fraud_multiplier=args.missed_fraud_multiplier,
         )
-        tuner.print_comparison(y_test, probability, amounts_test)
-        tuner.save_report(y_test, probability, amounts_test, Path(args.report))
+        # Choose on the calibration split; the test split only reports the outcome.
+        val, test = parts["calibration"], parts["test"]
+        chosen = tuner.find_optimal(y[val], probability[val], amounts[val]).threshold
+        held_out = (y[test], probability[test], amounts[test])
+        print(f"threshold chosen on the calibration split: {chosen:.4f}; test split results:")
+        tuner.print_comparison(*held_out, threshold=chosen)
+        tuner.save_report(*held_out, Path(args.report), threshold=chosen)
         return 0
     else:
         # Must be set before scikit-learn loads: thread pools slow single-row scoring.
