@@ -11,12 +11,13 @@
 
 ## Serving flow
 Validate (Pydantic) -> reject future timestamps -> lock -> check duplicate ID ->
-compute features -> score -> update state -> respond.
+compute features -> score -> save state and response -> respond.
 
 ## Trade-offs
 | Choice | Why | Cost |
 |---|---|---|
-| In-process feature state | Simple, exact parity with training | Single worker, lost on restart |
+| In-process feature state | Simple, exact parity with training | Single worker |
+| Optional SQLite write-through | Survives restarts, safe retries | A disk write per request, one process |
 | One lock around scoring | Correct ordering of state updates | Throughput does not scale |
 | File registry | No extra infrastructure | No access control or audit log |
 | Starlette + Pydantic | Small and explicit | No automatic OpenAPI page |
@@ -29,6 +30,8 @@ champion, it must also not fall more than `max_regression` below it. With new da
 comparison is skipped; the better fix is to score both models on one fixed recent window.
 
 ## Failure handling
+- State write fails: the database rolls back, memory is restored and the request returns 500,
+  so the caller can retry safely.
 - No champion, checksum mismatch or library mismatch: the service refuses to start.
 - Invalid input: 422. Out-of-order event or conflicting retry: 409.
 - Unexpected scoring error: 500 with details only in server logs. A real payment flow also

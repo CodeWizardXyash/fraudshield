@@ -49,13 +49,10 @@ class ScoringService:
         if state_db:
             from fraudshield.features.sqlite_store import SQLiteFeatureStore
 
-            # Merge training-time state into the SQLite store
+            # Persist training-time state; customers already in the database win.
             training_store: FeatureStore = bundle["feature_store"]
             sqlite_store = SQLiteFeatureStore(state_db)
-            # Only seed customers not already in the database
-            for cid, state in training_store.customers.items():
-                if cid not in sqlite_store.customers:
-                    sqlite_store.customers[cid] = state
+            sqlite_store.seed(training_store.customers)
             bundle["feature_store"] = sqlite_store
             log.info(
                 "using SQLite persistence at %s (%d customers loaded)",
@@ -66,15 +63,15 @@ class ScoringService:
     def score(self, txn: Transaction) -> dict:
         """Score and record one transaction. Retries of the same request are idempotent."""
         with self._lock:
-            if txn.transaction_id in self._seen:
-                original, response = self._seen[txn.transaction_id]
+            seen = (self._seen.get(txn.transaction_id)
+                    or self.store.saved_response(txn.transaction_id))
+            if seen:
+                original, response = seen
                 if original != txn:
                     raise DuplicateConflictError("transaction_id reused with a different payload")
                 return {**response, "duplicate": True}
             features = self.store.compute(txn)
             probability, reasons = self._predict(features)
-            self.store.update(txn)
-            self._recent.append({**features, "score": probability})
             response = {
                 "transaction_id": txn.transaction_id,
                 "fraud_probability": probability,
@@ -84,6 +81,9 @@ class ScoringService:
                 "model_version": self.version,
                 "duplicate": False,
             }
+            # Persist first: if this fails, nothing else records the request.
+            self.store.record(txn, response, keep=self._cache_size)
+            self._recent.append({**features, "score": probability})
             self._seen[txn.transaction_id] = (txn, response)
             if len(self._seen) > self._cache_size:
                 self._seen.popitem(last=False)
@@ -109,6 +109,11 @@ class ScoringService:
             {"feature": f, "value": features[f], "impact": round(e, 6)}
             for e, f in effects[:3] if e > 0
         ]
+
+    def close(self) -> None:
+        """Flush and release persistent state."""
+        with self._lock:
+            self.store.close()
 
     def drift(self, min_rows: int = 500) -> dict:
         with self._lock:

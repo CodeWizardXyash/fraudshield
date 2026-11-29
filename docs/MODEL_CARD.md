@@ -14,7 +14,7 @@ customer". No name, age, gender or other personal attributes exist in the data.
 
 **Test results:** see the README and `reports/metrics.json`.
 
-**Threshold:** 0.042, minimising `5 * alerts + value of missed fraud` on the calibration split.
+**Threshold:** 0.041, minimising `5 * alerts + value of missed fraud` on the calibration split.
 
 **Caveats**
 - Scores are high partly because the simulator's patterns are simpler than real fraud.

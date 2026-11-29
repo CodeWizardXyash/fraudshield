@@ -1,4 +1,4 @@
-.PHONY: setup data train test lint serve demo monitor tune-threshold docker
+.PHONY: setup data train test lint serve serve-persist demo monitor tune-threshold docker smoke
 
 setup:
 	pip install -r requirements-dev.txt && pip install --no-deps -e .
@@ -32,3 +32,6 @@ tune-threshold:
 
 docker:
 	docker compose up --build
+
+smoke:
+	./scripts/smoke_test.sh

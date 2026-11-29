@@ -8,6 +8,7 @@ import logging
 import os
 import time
 from collections import Counter
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 from pydantic import ValidationError
@@ -127,7 +128,12 @@ def create_app(service: ScoringService, api_key: str | None = None) -> Starlette
             return _error(401, "invalid or missing API key", metrics)
         return JSONResponse(await run_in_threadpool(service.drift))
 
-    return Starlette(routes=[
+    @asynccontextmanager
+    async def lifespan(_: Starlette):
+        yield
+        service.close()
+
+    return Starlette(lifespan=lifespan, routes=[
         Route("/health", health),
         Route("/ready", ready),
         Route("/v1/predict", predict, methods=["POST"]),

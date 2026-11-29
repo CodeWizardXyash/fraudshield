@@ -18,21 +18,24 @@ a check on the pipeline rather than real-world performance."
    class and a parity test address it.
 4. **Why calibrate?** The threshold and downstream cost decisions treat scores as probabilities.
 5. **How was the threshold chosen?** Lowest cost over all score cut-offs on calibration data.
+   The test split never influences it.
 6. **Why not SMOTE?** Resampling distorts probabilities and, over time series, can mix periods.
    It would need to be compared fairly, inside the training split only.
 7. **Why is the score so high?** Synthetic data. Say this before the interviewer does.
 8. **Weakest area?** Account takeover recall, 74.7%.
-9. **How would you scale it?** Shared state in Redis, atomic per-customer updates, partition by
+9. **What happens to a retry after a restart?** With SQLite, state and response are saved in
+   one transaction, so the retry returns the original response.
+10. **How would you scale it?** Shared state in Redis, atomic per-customer updates, partition by
    customer ID, then several workers.
-10. **What does PSI miss?** It detects input shift, not loss of accuracy. That needs labels.
-11. **What if labels arrive late?** Leave a gap between training and evaluation, and use only
+11. **What does PSI miss?** It detects input shift, not loss of accuracy. That needs labels.
+12. **What if labels arrive late?** Leave a gap between training and evaluation, and use only
     labels that were known at training time.
-12. **Why no random split?** It lets the model learn from the future and from the same fraud
+13. **Why no random split?** It lets the model learn from the future and from the same fraud
     episode on both sides.
 
 ## Make it yours (do at least two)
 - Add a feature (for example, distinct countries in 24h) with a test.
-- Add a LightGBM or XGBoost candidate and compare.
+- Install LightGBM, compare it with the other candidates and explain the result.
 - Move feature state to Redis.
 - Evaluate on a public fraud dataset and write up what broke.
 
@@ -40,5 +43,5 @@ a check on the pipeline rather than real-world performance."
 - Built a real-time fraud detection system (Python, scikit-learn, Starlette) with shared
   training/serving features, chronological evaluation and cost-based thresholding.
 - Reached 0.95 PR-AUC vs. 0.47 for a rules baseline on 254K **synthetic** transactions.
-- Added a model registry with promotion gate, PSI drift monitoring, 36 automated tests and
-  a p95 latency of 10 ms for single requests on 2 vCPUs.
+- Added a model registry with promotion gate, PSI drift monitoring, 58 automated tests and
+  a p95 latency of 8 ms for single requests on 2 vCPUs.

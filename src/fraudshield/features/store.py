@@ -118,6 +118,18 @@ class FeatureStore:
             state.devices.add(txn.device_id)
 
 
+    def record(self, txn: Transaction, response: dict, keep: int) -> None:
+        """Record a scored request. Persistent stores also keep the response."""
+        self.update(txn)
+
+    def saved_response(self, transaction_id: str) -> tuple[Transaction, dict] | None:
+        """A response kept from an earlier process, if the store persists them."""
+        return None
+
+    def close(self) -> None:
+        """Release any resources held by the store."""
+
+
 def build_features(frame: pd.DataFrame) -> tuple[pd.DataFrame, FeatureStore]:
     """Replay a time-sorted frame, returning its features and the final state."""
     store = FeatureStore()
