@@ -11,11 +11,11 @@ import pandas as pd
 
 from fraudshield.features.store import FEATURE_NAMES, FeatureStore
 from fraudshield.models import registry
+from fraudshield.models.explain import compute_shap
 from fraudshield.monitoring.drift import drift_report
 from fraudshield.schema import Transaction
 
 log = logging.getLogger(__name__)
-EXPLAINED = [f for f in FEATURE_NAMES if f not in ("category_code", "history_length", "hour")]
 
 
 class DuplicateConflictError(ValueError):
@@ -71,13 +71,14 @@ class ScoringService:
                     raise DuplicateConflictError("transaction_id reused with a different payload")
                 return {**response, "duplicate": True}
             features = self.store.compute(txn)
-            probability, reasons = self._predict(features)
+            probability, reasons, method = self._predict(features)
             response = {
                 "transaction_id": txn.transaction_id,
                 "fraud_probability": probability,
                 "decision": "review" if probability >= self.threshold else "approve",
                 "threshold": self.threshold,
                 "reasons": reasons,
+                "explanation_method": method,
                 "model_version": self.version,
                 "duplicate": False,
             }
@@ -89,26 +90,27 @@ class ScoringService:
                 self._seen.popitem(last=False)
             return response
 
-    def _predict(self, features: dict) -> tuple[float, list[dict]]:
-        """Probability plus one-at-a-time reference substitution reasons.
-
-        Each reason is how much the score falls if that feature is replaced by its
-        typical training value. It is a local sensitivity, not a SHAP value.
-        """
-        changed = [f for f in EXPLAINED if features[f] != self.reference[f]]
-        rows = [features] + [{**features, f: self.reference[f]} for f in changed]
-        scores = self.model.predict_proba(pd.DataFrame(rows, columns=FEATURE_NAMES))[:, 1]
-        probability = float(scores[0])
+    def _predict(self, features: dict) -> tuple[float, list[dict], str | None]:
+        """Score one transaction and compute exact local SHAP reasons when flagged."""
+        row = pd.DataFrame([features], columns=FEATURE_NAMES)
+        probability = float(self.model.predict_proba(row)[:, 1][0])
         if probability < self.threshold:
-            return probability, []
-        effects = sorted(
-            ((probability - float(s), f) for f, s in zip(changed, scores[1:], strict=True)),
+            return probability, [], None
+        _base, shap_map, method = compute_shap(self.model, row, FEATURE_NAMES, self.reference)
+        ranked = sorted(
+            ((val, f) for f, val in shap_map.items() if val > 0),
             reverse=True,
         )
-        return probability, [
-            {"feature": f, "value": features[f], "impact": round(e, 6)}
-            for e, f in effects[:3] if e > 0
+        reasons = [
+            {
+                "feature": f,
+                "value": features[f],
+                "shap_value": round(val, 6),
+                "impact": round(val, 6),
+            }
+            for val, f in ranked[:3]
         ]
+        return probability, reasons, method
 
     def close(self) -> None:
         """Flush and release persistent state."""

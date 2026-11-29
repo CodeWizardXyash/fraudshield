@@ -24,9 +24,10 @@
   "selection_pr_auc": 0.9188985963201994,
   "selection_comparison": {
     "logistic_regression": 0.8043714047097102,
-    "random_forest": 0.8920122711933787,
+    "random_forest": 0.8926510131944719,
     "hist_gb_shallow": 0.9188985963201994,
-    "hist_gb_deep": 0.9146844684341924
+    "hist_gb_deep": 0.9146844684341924,
+    "lightgbm": 0.9113849368987378
   },
   "splits": {
     "train": [
@@ -113,7 +114,7 @@
     },
     "seed": 42
   },
-  "version": "20261129T063845106764Z",
+  "version": "20261129T092530579068Z",
   "promoted": true,
   "gate_reason": "promoted"
 }
