@@ -1,8 +1,9 @@
 """SQLite-backed persistence for customer feature state.
 
 Wraps the in-memory FeatureStore so that customer history survives process
-restarts.  On startup the store loads all customer states from disk; every
-``update()`` call writes through to SQLite so the database is always current.
+restarts.  On startup the store loads all customer states from disk.  Each
+``record()`` call writes the customer state and the scored request in one
+database transaction, so a retry after a restart is never counted twice.
 
 Usage::
 
@@ -13,7 +14,7 @@ Usage::
 
 Thread safety: SQLite is accessed with ``check_same_thread=False`` and all
 writes happen inside the caller's lock (ScoringService._lock), so no extra
-locking is needed here.
+locking is needed here.  Only one process may use a database at a time.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 from fraudshield.features.store import CustomerState, FeatureStore
@@ -40,6 +43,12 @@ CREATE TABLE IF NOT EXISTS customer_state (
     merchants_json TEXT   NOT NULL,
     devices_json  TEXT    NOT NULL,
     countries_json TEXT   NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scored_request (
+    seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id TEXT NOT NULL UNIQUE,
+    payload_json   TEXT NOT NULL,
+    response_json  TEXT NOT NULL
 );
 """
 
@@ -71,9 +80,18 @@ def _serialise_state(state: CustomerState) -> dict:
     }
 
 
-def _deserialise_state(row: tuple) -> CustomerState:
-    from collections import deque
+def _copy_state(state: CustomerState) -> CustomerState:
+    """Copy deep enough that updating the original leaves the copy unchanged."""
+    return replace(
+        state,
+        recent=deque(state.recent),
+        merchants=set(state.merchants),
+        devices=set(state.devices),
+        countries=set(state.countries),
+    )
 
+
+def _deserialise_state(row: tuple) -> CustomerState:
     return CustomerState(
         count=row[0],
         mean_log=row[1],
@@ -113,26 +131,77 @@ class SQLiteFeatureStore(FeatureStore):
             loaded += 1
         log.info("loaded %d customer states from %s", loaded, self._db_path)
 
+    def seed(self, customers: dict[str, CustomerState]) -> int:
+        """Persist customers that the database does not know yet. Existing rows win."""
+        new = {cid: state for cid, state in customers.items() if cid not in self.customers}
+        with self._conn:
+            for customer_id, state in new.items():
+                self._write_state(customer_id, state)
+        self.customers.update(new)
+        return len(new)
+
     def update(self, txn: Transaction) -> None:
-        """Update in-memory state and persist to SQLite."""
-        super().update(txn)
-        state = self.customers[txn.customer_id]
+        """Update in-memory state and persist it."""
+        self._commit(txn, None)
+
+    def record(self, txn: Transaction, response: dict, keep: int) -> None:
+        """Update state and remember the response, atomically.
+
+        Only the latest `keep` responses are retained.
+        """
+        self._commit(txn, (response, keep))
+
+    def saved_response(self, transaction_id: str) -> tuple[Transaction, dict] | None:
+        row = self._conn.execute(
+            "SELECT payload_json, response_json FROM scored_request WHERE transaction_id = ?",
+            (transaction_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return Transaction.model_validate_json(row[0]), json.loads(row[1])
+
+    def _commit(self, txn: Transaction, request: tuple[dict, int] | None) -> None:
+        previous = self.customers.get(txn.customer_id)
+        backup = None if previous is None else _copy_state(previous)
+        try:
+            with self._conn:  # commits on success, rolls back on any error
+                super().update(txn)
+                self._write_state(txn.customer_id, self.customers[txn.customer_id])
+                if request is not None:
+                    response, keep = request
+                    cursor = self._conn.execute(
+                        "INSERT INTO scored_request "
+                        "(transaction_id, payload_json, response_json) VALUES (?, ?, ?)",
+                        (txn.transaction_id, txn.model_dump_json(), json.dumps(response)),
+                    )
+                    self._conn.execute(
+                        "DELETE FROM scored_request WHERE seq <= ?", (cursor.lastrowid - keep,)
+                    )
+        except BaseException:
+            # Memory must match the database, or the caller's retry would count twice.
+            if backup is None:
+                self.customers.pop(txn.customer_id, None)
+            else:
+                self.customers[txn.customer_id] = backup
+            raise
+
+    def _write_state(self, customer_id: str, state: CustomerState) -> None:
+        data = _serialise_state(state)
         self._conn.execute(
             _UPSERT,
             (
-                txn.customer_id,
-                state.count,
-                state.mean_log,
-                state.m2_log,
-                state.mean_amount,
-                state.last_seen,
-                json.dumps(list(state.recent)),
-                json.dumps(sorted(state.merchants)),
-                json.dumps(sorted(state.devices)),
-                json.dumps(sorted(state.countries)),
+                customer_id,
+                data["count"],
+                data["mean_log"],
+                data["m2_log"],
+                data["mean_amount"],
+                data["last_seen"],
+                json.dumps(data["recent"]),
+                json.dumps(data["merchants"]),
+                json.dumps(data["devices"]),
+                json.dumps(data["countries"]),
             ),
         )
-        self._conn.commit()
 
     def customer_count(self) -> int:
         """Number of customers with persisted state."""
