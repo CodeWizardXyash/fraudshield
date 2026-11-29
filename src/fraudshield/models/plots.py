@@ -28,9 +28,8 @@ def save_plots(y, probability, baseline, importances: dict, folder: Path) -> Non
     _save(figure, folder / "precision_recall.png")
 
     figure, axis = plt.subplots(figsize=(6, 4))
-    observed, predicted = calibration_curve(y, probability, n_bins=10, strategy="quantile")
-    limit = max(predicted.max(), observed.max()) * 1.05
-    axis.plot([0, limit], [0, limit], "--", color="grey", label="perfect")
+    observed, predicted = calibration_curve(y, probability, n_bins=10)
+    axis.plot([0, 1], [0, 1], "--", color="grey", label="perfect")
     axis.plot(predicted, observed, marker="o", label="model")
     axis.set(xlabel="Mean predicted probability", ylabel="Observed fraud rate",
              title="Calibration (test split)")
